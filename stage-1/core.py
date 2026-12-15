@@ -7,6 +7,8 @@ response survives an abrupt process restart.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import re
 import sqlite3
@@ -20,6 +22,10 @@ ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 BANDS = ((90, 7), (70, 30), (40, 90), (0, 180))
 MAX_BODY = 64 * 1024 * 1024
+# Domain-separated key for the service's own state-transfer format.  It is not
+# state: it only lets import tell a document this service produced from an
+# altered or foreign one before any state is replaced.
+EXPORT_KEY = b"exposure-stage1-state-transfer-v1"
 
 
 class Invalid(Exception):
@@ -515,9 +521,10 @@ class Service:
     def run_idempotent(self, caller, key, method, path, body, work):
         """Execute `work()` once per key and replay its response thereafter.
 
-        The whole action and its stored response commit together; a refusal is
-        rolled back first and its response stored on its own, so retries see
-        exactly the first answer.
+        The state change and its stored response commit in one transaction, so
+        an abrupt restart can never leave a sent response without its replay
+        record (or vice versa).  Refusals are stored after rollback because
+        they change no state.
         """
         found = self.idem_lookup(caller, key, method, path, body)
         if found is not None:
@@ -527,6 +534,7 @@ class Service:
         try:
             with self.tx():
                 status, response = work()
+                self.idem_store(caller, key, method, path, body, status, response)
         except HttpFailure as failure:
             status = failure.status
             response = compact_json({"error": {"code": failure.code,
@@ -534,8 +542,6 @@ class Service:
             with self.tx():
                 self.idem_store(caller, key, method, path, body, status, response)
             return status, response
-        with self.tx():
-            self.idem_store(caller, key, method, path, body, status, response)
         return status, response
 
     @staticmethod
@@ -627,20 +633,26 @@ class Service:
             role = data["role"]
             if role not in ("feed", "scanner"):
                 raise Invalid("role")
-            target_caller = role
-            if not self.db.execute("SELECT 1 FROM callers WHERE caller=?",
-                                   (target_caller,)).fetchone():
-                raise HttpFailure(404, "not_found")
-            answer = {"token": {"role": role, "day": day}}
+            team_id = None
         else:
             team_id = self.need_id(data["team_id"])
-            if not self.db.execute("SELECT 1 FROM teams WHERE team_id=?",
-                                   (team_id,)).fetchone():
-                raise HttpFailure(404, "not_found")
-            target_caller = self.team_caller(team_id)
-            answer = {"token": {"team_id": team_id, "day": day}}
+
         def work():
+            # §4 order after body: repeated key (run_idempotent), stale_time,
+            # then the state the request needs.
             self.stale(day, self.highest_day())
+            if team_id is None:
+                target_caller = role
+                if not self.db.execute("SELECT 1 FROM callers WHERE caller=?",
+                                       (target_caller,)).fetchone():
+                    raise HttpFailure(404, "not_found")
+                answer = {"token": {"role": role, "day": day}}
+            else:
+                if not self.db.execute("SELECT 1 FROM teams WHERE team_id=?",
+                                       (team_id,)).fetchone():
+                    raise HttpFailure(404, "not_found")
+                target_caller = self.team_caller(team_id)
+                answer = {"token": {"team_id": team_id, "day": day}}
             if self.db.execute("SELECT 1 FROM token_history WHERE token=?",
                                (token,)).fetchone():
                 raise HttpFailure(409, "token_taken")
@@ -1011,6 +1023,7 @@ class Service:
                 "deployment_id": row[0], "day": int(row[1]),
                 "criticality": row[2],
                 "windows": json.loads(row[3]) if row[3] is not None else None})
+        data["signature"] = self.export_signature(data)
         return 200, compact_json(data)
 
     def handle_import(self, body):
@@ -1085,12 +1098,30 @@ class Service:
                      compact_json(row["windows"]).decode()
                      if row["windows"] is not None else None))
         return 204, b""
+
+    @staticmethod
+    def export_signature(data):
+        """Authenticate the service's own state-transfer document.
+
+        The MAC covers every field except the signature itself, in a canonical
+        encoding.  Import checks it before replacing anything, so a document
+        the service did not produce cannot change state.
+        """
+        payload = {key: value for key, value in data.items() if key != "signature"}
+        canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                               separators=(",", ":")).encode("utf-8")
+        return hmac.new(EXPORT_KEY, canonical, hashlib.sha256).hexdigest()
+
     def validate_import(self, data):
         required = {"format", "highest_day", "teams", "deployments", "callers",
                     "token_history", "releases", "advisories", "exposures",
-                    "plans", "idempotency", "scans", "changes"}
+                    "plans", "idempotency", "scans", "changes", "signature"}
         if set(data) != required:
             raise Invalid("fields")
+        signature = data["signature"]
+        if not isinstance(signature, str) or not hmac.compare_digest(
+                signature, self.export_signature(data)):
+            raise Invalid("signature")
         if type(data["highest_day"]) is not int or data["highest_day"] < 0:
             raise Invalid("highest_day")
         teams, tokens, callers = set(), set(), {}
