@@ -1,0 +1,278 @@
+{
+  "schema_version": 1,
+  "suite_id": "s1-blind-a-v1",
+  "stage": 1,
+  "spec_sha256": "9992e82e1b2b9389258788309124300a5dd0c2a404293cbca9ca3b0338485ad5",
+  "spec_bytes": 14284,
+  "objective_cases_file": "evidence/s1/blind/objective_cases.json",
+  "objective_cases_sha256": "5875dae72437dfc8234c520630898e2cf29424166bb9ce330a7d9990513f5377",
+  "portable_invocation": {
+    "docker_full": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <candidate-stage-dir> --report-out <report-json-path>",
+    "external_url": "py -3.12 evidence/s1/blind/run_suite.py --base-url http://127.0.0.1:<port> --restart-cmd \"<hard-restart-cmd>\" --report-out <report-json-path>"
+  },
+  "runtime_bounds": {
+    "full_suite_max_seconds": 600,
+    "objective_suite_max_seconds": 240,
+    "startup_health_max_seconds": 60,
+    "standard_request_max_seconds": 1,
+    "reset_import_max_seconds": 10
+  },
+  "requirements": [
+    {
+      "requirement_id": "C01",
+      "spec_section": "1",
+      "title": "Scope and universal invariants",
+      "applicability": "mandatory",
+      "clauses": [
+        "Rule 1: What a deployment runs is what its latest scan reported; nothing else changes it.",
+        "Rule 2: Exposure holds iff deployment runs advisory package at version inside one of its ranges.",
+        "Rule 3: Plan upgrades only in-window deployments, running packages, newer released versions, <= slots, <= 1 per (dep, pkg).",
+        "Rule 4: Plan makes fewer than slots upgrades only when no further legal upgrade closes an open exposure.",
+        "Rule 5: Exposure fix-by day is set on open and never changes."
+      ],
+      "check_ids": ["CHK-C01-01", "CHK-C01-02", "CHK-C01-03"],
+      "expected_outcomes": [
+        "Plans, deployment changes, and failed scans leave running packages and last_scan_day unchanged.",
+        "Exposure opens on scan or advisory pub, keeps opened_day/fix_by across vulnerable-to-vulnerable transitions, closes cleanly, and gets new fix_by on reopen.",
+        "Every plan satisfies Rules 3 and 4 under window, slot, unfixable, and multi-deployment scenarios."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C01",
+      "emphasis_tags": ["state_integrity", "public_boundary"]
+    },
+    {
+      "requirement_id": "C02",
+      "spec_section": "2",
+      "title": "Delivery, deployment, resource limits, concurrency, crash durability, and reproducibility",
+      "applicability": "mandatory",
+      "clauses": [
+        "Deliver HTTP service, Dockerfile, and RUN.md with zero-manual-setup build/start command.",
+        "Image starts with -e PORT=<port>, 2 vCPU, 3 GiB RAM, no outbound runtime network, /health 200 <= 60s.",
+        "Up to 50 concurrent in-flight requests and full volume (20 teams, 300 deps, 100 pkgs, 3000 releases, 600 advisories, 30 pkgs/dep, 180 days) within 1s/10s timeouts.",
+        "State survives abrupt container restart (SIGKILL) with no shutdown chance.",
+        "Independent clean build/run reproducibility on fresh container."
+      ],
+      "check_ids": ["CHK-C02-01", "CHK-C02-02", "CHK-C02-03", "CHK-C02-04", "CHK-C02-05"],
+      "expected_outcomes": [
+        "Dockerfile and RUN.md exist, tar-stdin build succeeds, offline container reaches /health 200 <= 60s.",
+        "After SIGKILL + docker start, summary, exposures, deployments, rotated/historical tokens, stale_time, and 2xx/4xx idempotency replays remain intact.",
+        "50-way concurrent releases, retries, scans, and plan race complete with zero 5xx, exactly 1 plan winner, and max latency <= 1s.",
+        "Full volume dataset (54,000 open exposures, day 180 plan) completes within 1s standard and 10s reset timeouts.",
+        "Second clean container from same image starts <= 60s and passes clean reset/summary check."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C02",
+      "emphasis_tags": ["state_integrity", "concurrency", "restart_recovery", "limits", "reproducibility"]
+    },
+    {
+      "requirement_id": "C03",
+      "spec_section": "3",
+      "title": "Days, versions, ranges, and names",
+      "applicability": "mandatory",
+      "clauses": [
+        "Integer day >= 0; wall-clock independent; day < highest_accepted_day -> 409 stale_time; highest rises only on 200/201; window d mod 7.",
+        "Versions MAJOR.MINOR.PATCH (<= 9 digits each, no leading zeros), numeric component comparison.",
+        "Ranges [introduced, fixed) with null wildcards and introduced < fixed when both present.",
+        "Package regex ^[a-z0-9][a-z0-9-]{0,63}$, ID regex ^[A-Za-z0-9_.:-]{1,64}$, ASCII lexicographical ordering."
+      ],
+      "check_ids": ["CHK-C03-01", "CHK-C03-02", "CHK-C03-03", "CHK-C03-04"],
+      "expected_outcomes": [
+        "Invalid days rejected 422, stale days rejected 409, failed high-day requests do not raise highest_day, day 10003 mod 7 matches window 0.",
+        "0.0.0 and 9-digit versions accepted; 1.10.0 > 1.9.0 numerically; malformed/leading-zero/10-digit versions rejected 422.",
+        "Inclusive introduced, exclusive fixed, null endpoints, and invalid equal/reversed ranges enforced.",
+        "Min/max lengths and character classes enforced; d10 < d2 and A10 < A2 ordering verified."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C03",
+      "emphasis_tags": ["public_boundary", "limits"]
+    },
+    {
+      "requirement_id": "C04",
+      "spec_section": "4",
+      "title": "Runtime contract, error envelope, validation order, and reset",
+      "applicability": "mandatory",
+      "clauses": [
+        "GET /health returns 200 without auth; errors use {\"error\":{\"code\",\"message\"}}.",
+        "Malformed body, missing/wrong-type/out-of-range/unknown fields (top-level and nested) return 422 validation_failed.",
+        "Exact 7-level check precedence: token > role > path id > body > repeated key > stale_time > state.",
+        "POST /_test/reset returns 204 and resets to day 0; invalid reset returns 422 changing nothing."
+      ],
+      "check_ids": ["CHK-C04-01", "CHK-C04-02", "CHK-C04-03"],
+      "expected_outcomes": [
+        "Health 200, strict error envelope, malformed JSON, extra fields, and JSON boolean-as-int all rejected 422.",
+        "Every adjacent pair in the 7-level precedence order returns the earlier failure code.",
+        "Invalid reset payloads return 422 with prior state untouched; valid reset clears all state to day 0."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C04",
+      "emphasis_tags": ["public_boundary", "state_integrity"]
+    },
+    {
+      "requirement_id": "C05",
+      "spec_section": "5",
+      "title": "Callers, authorization, and token rotation",
+      "applicability": "mandatory",
+      "clauses": [
+        "Bearer auth required on all non-health/non-_test endpoints; missing/unknown -> 401; unauthorized role -> 403.",
+        "Another team's deployment returns 404 not_found to a team, not 403.",
+        "POST /tokens (ops) rotates team_id or role (feed|scanner), rejects active/historical tokens with 409 token_taken, invalidates old token, and omits token from response."
+      ],
+      "check_ids": ["CHK-C05-01", "CHK-C05-02"],
+      "expected_outcomes": [
+        "Full 4-role x all-endpoint matrix returns 401/403/404 exactly per Section 5.",
+        "Team, feed, and scanner rotations succeed without echoing token; old tokens return 401; active and historical reuse returns 409 token_taken."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C05",
+      "emphasis_tags": ["public_boundary", "state_integrity"]
+    },
+    {
+      "requirement_id": "C06",
+      "spec_section": "6",
+      "title": "Releases",
+      "applicability": "mandatory",
+      "clauses": [
+        "POST /releases (feed) creates package/version release returning 201 {\"release\":{...}}.",
+        "Duplicate (package, version) returns 409 already_released."
+      ],
+      "check_ids": ["CHK-C06-01"],
+      "expected_outcomes": [
+        "Releases return 201 with exact schema, allow out-of-order versions and same version across packages, and reject duplicates with 409 already_released."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C06",
+      "emphasis_tags": ["public_boundary"]
+    },
+    {
+      "requirement_id": "C07",
+      "spec_section": "7",
+      "title": "Advisories and exploited flags",
+      "applicability": "mandatory",
+      "clauses": [
+        "POST /advisories (feed): 1..10 ranges, severity 0..100, likelihood 0..1000, unreleased package allowed, 409 already_exists.",
+        "POST /advisories/{id}/exploited (feed): sets exploited_day, 409 already_exploited; GET /advisories/{id} (ops)."
+      ],
+      "check_ids": ["CHK-C07-01", "CHK-C07-02"],
+      "expected_outcomes": [
+        "Boundary values (10 ranges, sev 0/100, lik 0/1000) accepted; 0/11 ranges and out-of-range rejected 422; GET returns exact advisory; duplicate returns 409.",
+        "Exploited flag sets exploited_day, immediately affects exposures and summary 10x risk, and rejects second flag with 409 already_exploited."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C07",
+      "emphasis_tags": ["public_boundary", "state_integrity"]
+    },
+    {
+      "requirement_id": "C08",
+      "spec_section": "8",
+      "title": "Deployments, scans, and changes",
+      "applicability": "mandatory",
+      "clauses": [
+        "POST /deployments/{id}/scans (scanner): full replacement, empty list valid, duplicate pkg -> 422, unreleased -> 409 unknown_release.",
+        "GET /deployments/{id}: packages in package order, last_scan_day null before first scan.",
+        "POST /deployments/{id}/changes (ops): day plus >= 1 of criticality/windows; immediate effect on record, weights, and plans without moving fix_by."
+      ],
+      "check_ids": ["CHK-C08-01", "CHK-C08-02"],
+      "expected_outcomes": [
+        "Unsorted scans return sorted packages, empty scan clears deployment, duplicate/unreleased scans rejected without mutation.",
+        "Criticality-only and windows-only changes take immediate effect on same-day summary risk and plan eligibility."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C08",
+      "emphasis_tags": ["public_boundary", "state_integrity"]
+    },
+    {
+      "requirement_id": "C09",
+      "spec_section": "9",
+      "title": "Exposures, SLA fix_by tiers, and pagination",
+      "applicability": "mandatory",
+      "clauses": [
+        "fix_by = opened_day + 7 (>=90), +30 (70..89), +90 (40..69), +180 (<40); overdue iff highest_day > fix_by.",
+        "GET /exposures sorted by (deployment_id, advisory_id), team vs ops scoping, deployment_id/limit(1..500, default 100)/after(<dep>/<adv>) params."
+      ],
+      "check_ids": ["CHK-C09-01", "CHK-C09-02"],
+      "expected_outcomes": [
+        "All 8 severity boundary values compute exact fix_by; day==fix_by is not overdue, day==fix_by+1 is overdue.",
+        "120 exposures paginate cleanly with default limit 100, exact multiple has_more=false, team scoping, lexicographical after cursor, and 422/404 errors."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C09",
+      "emphasis_tags": ["public_boundary", "limits"]
+    },
+    {
+      "requirement_id": "C10",
+      "spec_section": "10",
+      "title": "Plans",
+      "applicability": "mandatory",
+      "clauses": [
+        "POST /plans (ops): slots 0..1000, one plan per day (409 already_planned), follows Rules 3 & 4, mutates nothing.",
+        "No downgrades to older safe versions, no unreleased version fabrication, at most 1 upgrade per (deployment, package)."
+      ],
+      "check_ids": ["CHK-C10-01", "CHK-C10-02"],
+      "expected_outcomes": [
+        "slots 0 and 1000 accepted, -1/1001 rejected 422, duplicate day rejected 409 already_planned, out-of-window returns empty.",
+        "No downgrade or fabricated version produced when only older safe version exists; delayed release unblocks legal single-slot upgrade."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C10",
+      "emphasis_tags": ["public_boundary", "state_integrity"]
+    },
+    {
+      "requirement_id": "C11",
+      "spec_section": "11",
+      "title": "Risk, summary, and quarter loss",
+      "applicability": "mandatory",
+      "clauses": [
+        "Exact integer weight = criticality * severity * (10 if exploited_day <= d else 1) * (5 if d > fix_by else 1).",
+        "GET /summary (ops) returns exact day, open_exposures, overdue, exploited_open, and risk as of highest accepted day."
+      ],
+      "check_ids": ["CHK-C11-01"],
+      "expected_outcomes": [
+        "Summary matches exact integer formula across sev=0, normal, 10x exploited, 5x overdue, 50x combined, and criticality change transitions."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C11",
+      "emphasis_tags": ["state_integrity", "public_boundary"]
+    },
+    {
+      "requirement_id": "C12",
+      "spec_section": "12",
+      "title": "Retries and idempotency",
+      "applicability": "mandatory",
+      "clauses": [
+        "Idempotency-Key (1..200 chars) required on all 7 mutating POST endpoints; missing/invalid -> 422.",
+        "Caller-scoped across token rotation; replays exact 2xx and 4xx refusal responses before stale_time; diff body/path -> 409 idempotency_key_reuse; survives restart."
+      ],
+      "check_ids": ["CHK-C12-01", "CHK-C12-02"],
+      "expected_outcomes": [
+        "All 7 endpoints enforce 1..200 char header bounds.",
+        "Cross-caller same key works; canonical JSON replay works; refusal stays replayed even after state changes; diff body/path -> 409; keys survive token rotation and SIGKILL restart."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C12",
+      "emphasis_tags": ["state_integrity", "restart_recovery", "public_boundary"]
+    },
+    {
+      "requirement_id": "C13",
+      "spec_section": "13",
+      "title": "State transfer (export and import)",
+      "applicability": "mandatory",
+      "clauses": [
+        "GET /_test/export produces JSON from which POST /_test/import restores full state including historical tokens, plans, highest day, and idempotency records, returning 204.",
+        "Invalid/foreign import documents return 422 validation_failed and change nothing."
+      ],
+      "check_ids": ["CHK-C13-01", "CHK-C13-02"],
+      "expected_outcomes": [
+        "Export -> wipe reset -> import restores identical summary, exposures, deployments, tokens/historical token_taken, stale_time, and 2xx/4xx idempotency replays within 10s.",
+        "Malformed and foreign JSON import payloads return 422 leaving prior state completely unchanged."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C13",
+      "emphasis_tags": ["state_integrity", "restart_recovery"]
+    },
+    {
+      "requirement_id": "C14",
+      "spec_section": "14",
+      "title": "Quantitative objective and Section 14 reference comparison",
+      "applicability": "mandatory",
+      "clauses": [
+        "Minimize sum of quarter losses across 6 fixed private synthetic 90-day cases.",
+        "Compare identically against independent Section 14 starting policy reference.",
+        "All hard validity constraints (Rules 1-5, exact daily summary match, 1s/10s timeouts, 240s objective runtime bound) mandatory; candidate aggregate loss must be <= reference aggregate loss."
+      ],
+      "check_ids": ["CHK-C14-01", "CHK-C14-02", "CHK-C14-03", "CHK-C14-04", "CHK-C14-05", "CHK-C14-06", "CHK-C14-07"],
+      "expected_outcomes": [
+        "All 6 synthetic quarter cases execute cleanly with zero validity/summary/latency errors.",
+        "Frozen case hash verified, aggregate candidate loss <= Section 14 reference aggregate loss, total objective runtime <= 240s, per-case/aggregate/worst/slowest metrics recorded."
+      ],
+      "command": "py -3.12 evidence/s1/blind/run_suite.py --candidate-dir <dir> --only C14",
+      "emphasis_tags": ["objective", "limits", "state_integrity"]
+    }
+  ]
+}
