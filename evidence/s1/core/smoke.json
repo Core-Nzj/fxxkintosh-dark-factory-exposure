@@ -1,0 +1,39 @@
+{
+  "aggregate_loss": 59759458,
+  "case_set": {
+    "confirmation": [
+      89
+    ],
+    "defaults": {
+      "advisories": 400,
+      "days": 90,
+      "deployments": 200,
+      "packages": 60,
+      "teams": 8
+    },
+    "generator": "make_quarter(seed)",
+    "tuning": [
+      17,
+      43
+    ]
+  },
+  "case_set_sha256": "dc638e63d67baf729c48ff2cd8400acd37d72e66044e2698c21b28750f2389b1",
+  "cases": [
+    {
+      "calls": 5303,
+      "days": 90,
+      "elapsed_s": 12.444,
+      "loss": 59759458,
+      "seed": 17,
+      "slowest_request_s": 0.046357
+    }
+  ],
+  "core": "D:\\DarkFactory\\submission-20261215\\worktrees\\core-builder\\stage-1\\core.py",
+  "core_sha256": "9ec4957f3f30a407e736d69872648b36de5eb27e8a6b6271db27629c24ad1712",
+  "mode": "service",
+  "reference_policy": false,
+  "slowest_request_s": 0.046357,
+  "total_elapsed_s": 12.444,
+  "world_sha256": "3d0565059bbca4210cfe3cfbfb0c4766ebfe90953ab09e5075872588b879408b",
+  "worst_loss": 59759458
+}
