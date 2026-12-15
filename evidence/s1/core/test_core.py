@@ -336,6 +336,8 @@ class CoreTest(unittest.TestCase):
         changed = {"package": "libz", "version": "1.0.1", "day": 4}
         self.assertEqual(self.call("POST", "/releases", changed, auth="feed",
                                    key="same")[0], 409)
+        # A stale request is refused before the state it needs: unknown team is 404
+        # at the current day, but stale_time wins when the day is lower.
         # Same key is scoped to the caller; scanner can use its own key.
         self.release("other", "1.0.0", day=4)
         scan_body = {"day": 4, "packages": []}
@@ -353,6 +355,23 @@ class CoreTest(unittest.TestCase):
             "package": "x", "version": "1.0.0", "day": 3}, auth="feed", key="old")
         self.assertEqual(refusal[0], 409)
         self.release("future", "1.0.0", day=10)
+        self.assertEqual(self.call("POST", "/releases", {
+            "package": "x", "version": "1.0.0", "day": 3}, auth="feed",
+            key="old"), refusal)
+        self.assertEqual(self.call("POST", "/releases", {
+            "package": "x", "version": "1.0.0", "day": 3}, auth="feed",
+            key="new"), (409, refusal[1]))
+        # Section 4 ordering: once day 10 is accepted, a token request at day 4
+        # is stale_time before the unknown-team state check; a repeat key wins
+        # over stale_time; and an unknown team at the current day is 404.
+        stale_body = {"team_id": "missing", "token": "new-token", "day": 4}
+        stale = self.call("POST", "/tokens", stale_body, auth="ops", key="stale")
+        self.assertEqual(stale[0], 409)
+        self.assertEqual(json.loads(stale[1])["error"]["code"], "stale_time")
+        self.assertEqual(self.call("POST", "/tokens", stale_body, auth="ops",
+                                   key="stale"), stale)
+        self.assertEqual(self.call("POST", "/tokens", dict(
+            stale_body, day=12), auth="ops", key="missing-team")[0], 404)
         self.assertEqual(self.call("POST", "/releases", {
             "package": "x", "version": "1.0.0", "day": 3}, auth="feed",
             key="old"), refusal)
@@ -405,6 +424,19 @@ class CoreTest(unittest.TestCase):
             "authorization": "Bearer ops", "idempotency-key": "k12"}, plan_body)
         self.assertEqual(replay[0], 409)  # original had a different key/path history
         self.assertEqual(target.handle("POST", "/_test/import", {}, b"{}")[0], 422)
+        # Section 13: an altered document was not produced by the service, so
+        # import must refuse it and leave state untouched.
+        before_tamper = self.json("GET", "/summary")
+        tampered = json.loads(document)
+        tampered["highest_day"] = 77
+        status, payload = target.handle("POST", "/_test/import", {}, json.dumps(
+            tampered).encode())
+        self.assertEqual(status, 422)
+        self.assertEqual(json.loads(payload)["error"]["code"],
+                         "validation_failed")
+        self.assertEqual(self.json("GET", "/summary"), before_tamper)
+        self.assertEqual(target.handle("POST", "/_test/import", {}, document)[0],
+                         204)
 
     def test_concurrent_requests(self):
         self.release("libz", "1.0.0")

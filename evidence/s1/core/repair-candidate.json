@@ -1,0 +1,55 @@
+{
+  "aggregate_loss": 197452942,
+  "case_set": {
+    "confirmation": [
+      89
+    ],
+    "defaults": {
+      "advisories": 400,
+      "days": 90,
+      "deployments": 200,
+      "packages": 60,
+      "teams": 8
+    },
+    "generator": "make_quarter(seed)",
+    "tuning": [
+      17,
+      43
+    ]
+  },
+  "case_set_sha256": "dc638e63d67baf729c48ff2cd8400acd37d72e66044e2698c21b28750f2389b1",
+  "cases": [
+    {
+      "calls": 5303,
+      "days": 90,
+      "elapsed_s": 14.915,
+      "loss": 59759458,
+      "seed": 17,
+      "slowest_request_s": 0.090341
+    },
+    {
+      "calls": 5267,
+      "days": 90,
+      "elapsed_s": 16.134,
+      "loss": 71606716,
+      "seed": 43,
+      "slowest_request_s": 0.080869
+    },
+    {
+      "calls": 5257,
+      "days": 90,
+      "elapsed_s": 18.48,
+      "loss": 66086768,
+      "seed": 89,
+      "slowest_request_s": 0.062332
+    }
+  ],
+  "core": "D:\\DarkFactory\\submission-20261215\\worktrees\\core-repair\\evidence\\s1\\core\\core-f9d8852.py",
+  "core_sha256": "362b94a10757789f8b8610da22f9a7191e2155827db0431c5963c56965d087e4",
+  "mode": "service",
+  "reference_policy": false,
+  "slowest_request_s": 0.090341,
+  "total_elapsed_s": 49.529,
+  "world_sha256": "3d0565059bbca4210cfe3cfbfb0c4766ebfe90953ab09e5075872588b879408b",
+  "worst_loss": 71606716
+}
