@@ -1,0 +1,15 @@
+{
+  "workspace": "/mnt/d/DarkFactory/submission-20261215",
+  "sessions": 1,
+  "models": {
+    "gpt-6.3-astra": {
+      "input": 162376,
+      "cache_write": 0,
+      "cache_read": 10300467,
+      "output": 28351,
+      "first": "2026-12-15T11:15:24.274Z",
+      "last": "2026-12-15T12:43:19.103Z",
+      "sessions": 1
+    }
+  }
+}
